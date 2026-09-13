@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from .constants import LEVEL5_ORDER
+from .constants import DEFAULT_MAX_TEXT_LENGTH, LEVEL5_ORDER, VISUAL_REF_PATTERNS
+
+_VISUAL_REF_RE = re.compile(
+    "|".join(re.escape(p) for p in sorted(VISUAL_REF_PATTERNS, key=len, reverse=True))
+)
 
 
 @dataclass
@@ -28,6 +33,8 @@ class QualityResult:
     excluded_count: int = 0
     duplicate_id_count: int = 0
     duplicate_text_count: int = 0
+    visual_ref_excluded_count: int = 0
+    text_too_long_count: int = 0
 
     @property
     def eligible_count(self) -> int:
@@ -46,6 +53,13 @@ def _preview(text: Optional[str], n: int = 80) -> str:
         return ""
     t = str(text).replace("\n", " ").strip()
     return t if len(t) <= n else t[:n] + "…"
+
+
+def find_visual_ref_hits(text: str) -> list[str]:
+    """返回题干中命中的缺图/缺表用语（去重、保持出现顺序）。"""
+    if not text:
+        return []
+    return list(dict.fromkeys(_VISUAL_REF_RE.findall(text)))
 
 
 def _normalize_item(raw: dict[str, Any]) -> dict[str, Any]:
@@ -83,6 +97,8 @@ def build_eligible_pool(
     *,
     exclude_format_diff: bool = True,
     require_composite_score: bool = True,
+    exclude_visual_refs: bool = True,
+    max_text_length: Optional[int] = DEFAULT_MAX_TEXT_LENGTH,
 ) -> QualityResult:
     """
     从全库构建合格题池并按 level5 分层。
@@ -94,6 +110,8 @@ def build_eligible_pool(
     - composite_score 缺失：默认排除
     - 完全相同 raw_text：保留 rank 更优（更小）或 id 更小的一条
     - answer_quality == format_diff：默认排除
+    - 缺图/缺表用语（如图、图中、如下表等）：默认排除
+    - 题干 Unicode 长度超过 max_text_length：默认排除（None 或 <=0 表示不限）
     """
     issues: list[QualityIssue] = []
     seen_ids: set[Any] = set()
@@ -151,6 +169,33 @@ def build_eligible_pool(
             )
             continue
 
+        if exclude_visual_refs:
+            hits = find_visual_ref_hits(text)
+            if hits:
+                issues.append(
+                    QualityIssue(
+                        mid,
+                        "visual_ref_excluded",
+                        "命中缺图/缺表用语: " + "、".join(hits),
+                        _preview(text),
+                    )
+                )
+                continue
+
+        length_limit = max_text_length if max_text_length and max_text_length > 0 else None
+        if length_limit is not None:
+            n = len(text)
+            if n > length_limit:
+                issues.append(
+                    QualityIssue(
+                        mid,
+                        "text_too_long",
+                        f"length={n} > {length_limit}",
+                        _preview(text),
+                    )
+                )
+                continue
+
         candidates.append(item)
         by_text[text].append(item)
 
@@ -197,6 +242,8 @@ def build_eligible_pool(
         )
 
     duplicate_id_count = sum(1 for i in issues if i.issue_type == "duplicate_id")
+    visual_ref_excluded_count = sum(1 for i in issues if i.issue_type == "visual_ref_excluded")
+    text_too_long_count = sum(1 for i in issues if i.issue_type == "text_too_long")
     excluded = len(items) - sum(len(v) for v in eligible_by_level.values())
 
     return QualityResult(
@@ -206,6 +253,8 @@ def build_eligible_pool(
         excluded_count=excluded,
         duplicate_id_count=duplicate_id_count,
         duplicate_text_count=duplicate_text_count,
+        visual_ref_excluded_count=visual_ref_excluded_count,
+        text_too_long_count=text_too_long_count,
     )
 
 

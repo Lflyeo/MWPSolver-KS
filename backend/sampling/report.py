@@ -239,6 +239,8 @@ def write_sampling_quality_report(
     result: SamplingResult,
     stats: CoverageStats,
     path: Path | str,
+    *,
+    pool_filters: Optional[dict[str, Any]] = None,
 ) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -253,6 +255,16 @@ def write_sampling_quality_report(
     lines.append(f"- n_participants: `{result.n_participants}`")
     lines.append(f"- per_level: `{result.per_level}`")
     lines.append("")
+    if pool_filters:
+        lines.append("## Pool filters")
+        lines.append("")
+        lines.append(f"- exclude_visual_refs: `{pool_filters.get('exclude_visual_refs')}`")
+        lines.append(f"- max_text_length: `{pool_filters.get('max_text_length')}`")
+        lines.append(f"- visual_ref_excluded: **{pool_filters.get('visual_ref_excluded', 0)}**")
+        lines.append(f"- text_too_long: **{pool_filters.get('text_too_long', 0)}**")
+        lines.append(f"- database_size: **{pool_filters.get('database_size', stats.database_size)}**")
+        lines.append(f"- eligible_size: **{pool_filters.get('eligible_size', stats.eligible_size)}**")
+        lines.append("")
     lines.append("## Coverage")
     lines.append("")
     lines.append(f"- Total trials: **{stats.total_trials}**")
@@ -321,6 +333,7 @@ def write_sampling_quality_report(
         "issues": [
             {"severity": i.severity, "code": i.code, "message": i.message} for i in stats.issues
         ],
+        "pool_filters": pool_filters or {},
     }
     with json_path.open("w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)

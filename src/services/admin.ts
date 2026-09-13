@@ -434,6 +434,10 @@ export interface AdminSamplingRunResult {
   eligible_by_level: Record<string, number>;
   warnings: string[];
   files: Record<string, string>;
+  visual_ref_excluded?: number;
+  text_too_long?: number;
+  exclude_visual_refs?: boolean;
+  max_text_length?: number | null;
 }
 
 export interface AdminSamplingOutputListItem {
@@ -490,6 +494,14 @@ export interface AdminSamplingOutputDetail {
       by_level?: Record<string, { total_trials: number; unique_items: number; coverage_rate: number }>;
     };
     issues?: Array<{ severity: string; code: string; message: string }>;
+    pool_filters?: {
+      exclude_visual_refs?: boolean;
+      max_text_length?: number | null;
+      visual_ref_excluded?: number;
+      text_too_long?: number;
+      eligible_size?: number;
+      database_size?: number;
+    };
   } | null;
   files: string[];
 }
@@ -512,6 +524,8 @@ export function adminSamplingRun(body: {
   include_format_diff?: boolean;
   allow_missing_composite_score?: boolean;
   avoid_adjacent_same_level?: boolean;
+  exclude_visual_refs?: boolean;
+  max_text_length?: number;
 }) {
   return adminRequest<AdminSamplingRunResult>('/admin/experiment-sampling/run', {
     method: 'POST',

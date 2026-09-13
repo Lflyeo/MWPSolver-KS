@@ -7,7 +7,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from .constants import DEFAULT_MODE, DEFAULT_N_PARTICIPANTS, DEFAULT_PER_LEVEL, DEFAULT_SEED, LEVEL5_ORDER
+from .constants import (
+    DEFAULT_MAX_TEXT_LENGTH,
+    DEFAULT_MODE,
+    DEFAULT_N_PARTICIPANTS,
+    DEFAULT_PER_LEVEL,
+    DEFAULT_SEED,
+    LEVEL5_ORDER,
+)
 from .data_quality import (
     assert_pool_sufficient,
     build_eligible_pool,
@@ -85,6 +92,10 @@ class PipelineResult:
     eligible_by_level: dict[str, int]
     warnings: list[str]
     files: dict[str, str]
+    visual_ref_excluded: int = 0
+    text_too_long: int = 0
+    exclude_visual_refs: bool = True
+    max_text_length: Optional[int] = DEFAULT_MAX_TEXT_LENGTH
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -102,6 +113,10 @@ class PipelineResult:
             "eligible_by_level": self.eligible_by_level,
             "warnings": self.warnings,
             "files": self.files,
+            "visual_ref_excluded": self.visual_ref_excluded,
+            "text_too_long": self.text_too_long,
+            "exclude_visual_refs": self.exclude_visual_refs,
+            "max_text_length": self.max_text_length,
         }
 
 
@@ -114,6 +129,8 @@ def run_sampling_pipeline(
     include_format_diff: bool = False,
     allow_missing_composite_score: bool = False,
     avoid_adjacent_same_level: bool = False,
+    exclude_visual_refs: bool = True,
+    max_text_length: Optional[int] = DEFAULT_MAX_TEXT_LENGTH,
     mwps_path: Optional[Path] = None,
     output_dir: Optional[Path] = None,
 ) -> PipelineResult:
@@ -129,10 +146,13 @@ def run_sampling_pipeline(
         out_dir.mkdir(parents=True, exist_ok=False)
 
     raw_items = load_mwps_json(mwps_path)
+    length_limit = max_text_length if max_text_length and max_text_length > 0 else None
     quality = build_eligible_pool(
         raw_items,
         exclude_format_diff=not include_format_diff,
         require_composite_score=not allow_missing_composite_score,
+        exclude_visual_refs=exclude_visual_refs,
+        max_text_length=length_limit,
     )
     write_quality_report_csv(quality, out_dir / "data_quality_report.csv")
     assert_pool_sufficient(quality.eligible_by_level, per_level)
@@ -157,7 +177,20 @@ def run_sampling_pipeline(
 
     write_assignments_json(result, out_dir / "assignments.json")
     write_assignments_csv(result, out_dir / "assignments.csv")
-    write_sampling_quality_report(result, stats, out_dir / "sampling_quality_report.md")
+    pool_filters = {
+        "exclude_visual_refs": exclude_visual_refs,
+        "max_text_length": length_limit,
+        "visual_ref_excluded": quality.visual_ref_excluded_count,
+        "text_too_long": quality.text_too_long_count,
+        "eligible_size": quality.eligible_count,
+        "database_size": quality.raw_count,
+    }
+    write_sampling_quality_report(
+        result,
+        stats,
+        out_dir / "sampling_quality_report.md",
+        pool_filters=pool_filters,
+    )
 
     warnings = [i.message for i in stats.issues if i.severity == "warning"]
     files = {
@@ -190,6 +223,10 @@ def run_sampling_pipeline(
         eligible_by_level={lv: len(quality.eligible_by_level[lv]) for lv in LEVEL5_ORDER},
         warnings=warnings,
         files=files,
+        visual_ref_excluded=quality.visual_ref_excluded_count,
+        text_too_long=quality.text_too_long_count,
+        exclude_visual_refs=exclude_visual_refs,
+        max_text_length=length_limit,
     )
 
 

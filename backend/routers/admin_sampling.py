@@ -55,6 +55,8 @@ def admin_run_sampling(
             include_format_diff=req.include_format_diff,
             allow_missing_composite_score=req.allow_missing_composite_score,
             avoid_adjacent_same_level=req.avoid_adjacent_same_level,
+            exclude_visual_refs=req.exclude_visual_refs,
+            max_text_length=req.max_text_length if req.max_text_length > 0 else None,
         )
         return {"errCode": 0, "errMsg": "success", "data": result.to_dict()}
     except Exception as e:

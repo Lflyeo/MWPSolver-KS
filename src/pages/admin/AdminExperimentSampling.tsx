@@ -40,6 +40,8 @@ export default function AdminExperimentSampling() {
   const [perLevel, setPerLevel] = useState(3);
   const [includeFormatDiff, setIncludeFormatDiff] = useState(false);
   const [avoidAdjacent, setAvoidAdjacent] = useState(false);
+  const [excludeVisualRefs, setExcludeVisualRefs] = useState(true);
+  const [maxTextLength, setMaxTextLength] = useState(130);
   const [running, setRunning] = useState(false);
   const [importing, setImporting] = useState(false);
   const [replaceExisting, setReplaceExisting] = useState(true);
@@ -154,9 +156,15 @@ export default function AdminExperimentSampling() {
         per_level: perLevel,
         include_format_diff: includeFormatDiff,
         avoid_adjacent_same_level: avoidAdjacent,
+        exclude_visual_refs: excludeVisualRefs,
+        max_text_length: maxTextLength,
       });
       if (res.errCode !== 0 || !res.data) throw new Error(res.errMsg || '抽样失败');
-      toast.success(`抽样完成：${res.data.run_id} · Unique=${res.data.unique_items} / Trials=${res.data.total_trials}`);
+      const visualDropped = res.data.visual_ref_excluded ?? 0;
+      const longDropped = res.data.text_too_long ?? 0;
+      toast.success(
+        `抽样完成：${res.data.run_id} · Unique=${res.data.unique_items} / Trials=${res.data.total_trials} · 缺图排除 ${visualDropped} · 超长排除 ${longDropped}`,
+      );
       await loadOutputs();
       await openDetail(res.data.run_id);
     } catch (e) {
@@ -281,11 +289,30 @@ export default function AdminExperimentSampling() {
               onChange={(e) => setPerLevel(Number(e.target.value))}
             />
           </label>
+          <label className="text-sm space-y-1">
+            <span className="text-slate-600">题干最长字符（0 不限）</span>
+            <input
+              type="number"
+              min={0}
+              max={2000}
+              className="w-full border border-slate-200 rounded-lg px-3 py-2"
+              value={maxTextLength}
+              onChange={(e) => setMaxTextLength(Number(e.target.value))}
+            />
+          </label>
         </div>
         <div className="flex flex-wrap items-center gap-4 text-sm">
           <label className="inline-flex items-center gap-2">
             <input type="checkbox" checked={includeFormatDiff} onChange={(e) => setIncludeFormatDiff(e.target.checked)} />
             包含 format_diff 题目
+          </label>
+          <label className="inline-flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={excludeVisualRefs}
+              onChange={(e) => setExcludeVisualRefs(e.target.checked)}
+            />
+            排除缺图/缺表表述
           </label>
           <label className="inline-flex items-center gap-2">
             <input type="checkbox" checked={avoidAdjacent} onChange={(e) => setAvoidAdjacent(e.target.checked)} />
@@ -441,6 +468,16 @@ export default function AdminExperimentSampling() {
                     <div className="rounded-lg bg-slate-50 p-3">
                       <div className="text-slate-500">覆盖率（合格池）</div>
                       <div className="text-lg font-semibold">{pct(coverage?.coverage_vs_eligible)}</div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 p-3">
+                      <div className="text-slate-500">缺图/缺表排除</div>
+                      <div className="text-lg font-semibold">
+                        {detail.report?.pool_filters?.visual_ref_excluded ?? '—'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 p-3">
+                      <div className="text-slate-500">超长排除{detail.report?.pool_filters?.max_text_length != null ? `（>${detail.report.pool_filters.max_text_length}字）` : ''}</div>
+                      <div className="text-lg font-semibold">{detail.report?.pool_filters?.text_too_long ?? '—'}</div>
                     </div>
                   </div>
 

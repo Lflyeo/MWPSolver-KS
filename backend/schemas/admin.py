@@ -316,6 +316,13 @@ class AdminSamplingRunRequest(BaseModel):
     include_format_diff: bool = False
     allow_missing_composite_score: bool = False
     avoid_adjacent_same_level: bool = False
+    exclude_visual_refs: bool = Field(default=True, description="排除「如图/图中/如下表」等缺图缺表表述")
+    max_text_length: int = Field(
+        default=130,
+        ge=0,
+        le=2000,
+        description="题干最大 Unicode 字符数；0 表示不限制",
+    )
 
 
 class AdminSamplingImportRequest(BaseModel):

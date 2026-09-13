@@ -18,6 +18,7 @@ if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from sampling.constants import (  # noqa: E402
+    DEFAULT_MAX_TEXT_LENGTH,
     DEFAULT_MODE,
     DEFAULT_N_PARTICIPANTS,
     DEFAULT_PER_LEVEL,
@@ -40,6 +41,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--include-format-diff", action="store_true")
     parser.add_argument("--allow-missing-composite-score", action="store_true")
     parser.add_argument("--avoid-adjacent-same-level", action="store_true")
+    parser.add_argument(
+        "--include-visual-refs",
+        action="store_true",
+        help="不过滤「如图/图中/如下表」等缺图缺表表述（默认排除）",
+    )
+    parser.add_argument(
+        "--max-text-length",
+        type=int,
+        default=DEFAULT_MAX_TEXT_LENGTH,
+        help="题干最大 Unicode 字符数，0 表示不限制（默认 130）",
+    )
     parser.add_argument("--output", type=Path, default=None)
     return parser.parse_args(argv)
 
@@ -54,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         include_format_diff=args.include_format_diff,
         allow_missing_composite_score=args.allow_missing_composite_score,
         avoid_adjacent_same_level=args.avoid_adjacent_same_level,
+        exclude_visual_refs=not args.include_visual_refs,
+        max_text_length=args.max_text_length,
         mwps_path=args.mwps,
         output_dir=args.output,
     )
@@ -64,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Duplicate trials: {result.duplicate_trials}")
     print(f"Database size: {result.database_size}")
     print(f"Eligible size: {result.eligible_size}")
+    print(f"Visual-ref excluded: {result.visual_ref_excluded}")
+    print(f"Text too long: {result.text_too_long}")
     print(f"Coverage rate (vs DB): {result.coverage_vs_database:.4%}")
     print(f"Coverage rate (vs eligible): {result.coverage_vs_eligible:.4%}")
     for lv in LEVEL5_ORDER:
