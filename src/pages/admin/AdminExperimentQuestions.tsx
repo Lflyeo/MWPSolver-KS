@@ -24,8 +24,10 @@ import {
   extractQuestionImageUrl,
   formatQuestionContent,
   isImageQuestionContent,
+  stripQuestionHeading,
 } from '@/modules/experiment/utils/formatQuestionContent';
 import { BatchDeleteButton, SelectCheckbox, deleteMany, useRowSelection } from './batchSelect';
+import { useAdminSecretConfirm } from './AdminSecretConfirmDialog';
 
 type ContentMode = 'text' | 'image';
 
@@ -63,7 +65,7 @@ function EnabledSwitch({
 }
 
 const DEFAULT_TEXT_CONTENT =
-  '【题目】\n\n某班共有 40 名学生，其中女生人数是男生人数的 3/5。\n\n(1) 求男生人数；\n(2) 求女生人数。';
+  '某班共有 40 名学生，其中女生人数是男生人数的 3/5。\n\n(1) 求男生人数；\n(2) 求女生人数。';
 
 function QuestionPreview({ content }: { content: string }) {
   return (
@@ -82,13 +84,14 @@ function QuestionPreview({ content }: { content: string }) {
           ),
         }}
       >
-        {content}
+        {stripQuestionHeading(content)}
       </ReactMarkdown>
     </div>
   );
 }
 
 export default function AdminExperimentQuestions() {
+  const { requestSecret, dialog: secretDialog } = useAdminSecretConfirm();
   const [flows, setFlows] = useState<AdminExperimentFlowItem[]>([]);
   const [selectedFlowId, setSelectedFlowId] = useState<string | null>(null);
   const [questions, setQuestions] = useState<AdminExperimentQuestionItem[]>([]);
@@ -111,6 +114,7 @@ export default function AdminExperimentQuestions() {
   const [flowFormRestEnabled, setFlowFormRestEnabled] = useState(true);
   const [flowFormRestSeconds, setFlowFormRestSeconds] = useState(5);
   const [flowFormRestEvery, setFlowFormRestEvery] = useState(1);
+  const [flowFormQuestionTimeLimit, setFlowFormQuestionTimeLimit] = useState(180);
   const [flowSaving, setFlowSaving] = useState(false);
 
   const [qModal, setQModal] = useState<'add' | 'edit' | null>(null);
@@ -134,8 +138,7 @@ export default function AdminExperimentQuestions() {
     }
     const raw = formTextContent.trim();
     if (!raw) return '';
-    const withHeader = raw.startsWith('【题目】') || raw.startsWith('**【题目】**') ? raw : `【题目】\n\n${raw}`;
-    return formatQuestionContent(withHeader.replace(/^【题目】/, '**【题目】**'));
+    return formatQuestionContent(raw);
   }, [contentMode, formImageUrl, formTextContent]);
 
   const loadFlows = useCallback(() => {
@@ -180,6 +183,7 @@ export default function AdminExperimentQuestions() {
     setFlowFormRestEnabled(true);
     setFlowFormRestSeconds(5);
     setFlowFormRestEvery(1);
+    setFlowFormQuestionTimeLimit(180);
     setFlowModal('add');
   };
 
@@ -193,6 +197,7 @@ export default function AdminExperimentQuestions() {
     setFlowFormRestEnabled(flow.rest_break_enabled ?? true);
     setFlowFormRestSeconds(flow.rest_break_seconds ?? 5);
     setFlowFormRestEvery(flow.rest_break_every ?? 1);
+    setFlowFormQuestionTimeLimit(flow.question_time_limit_seconds ?? 180);
     setFlowModal('edit');
   };
 
@@ -217,6 +222,7 @@ export default function AdminExperimentQuestions() {
           rest_break_enabled: flowFormRestEnabled,
           rest_break_seconds: flowFormRestSeconds,
           rest_break_every: Math.max(1, flowFormRestEvery),
+          question_time_limit_seconds: Math.max(0, flowFormQuestionTimeLimit),
         });
         toast.success('已创建实验流');
         setSelectedFlowId(flowFormId.trim());
@@ -229,6 +235,7 @@ export default function AdminExperimentQuestions() {
           rest_break_enabled: flowFormRestEnabled,
           rest_break_seconds: flowFormRestSeconds,
           rest_break_every: Math.max(1, flowFormRestEvery),
+          question_time_limit_seconds: Math.max(0, flowFormQuestionTimeLimit),
         });
         toast.success('已更新实验流');
       }
@@ -257,25 +264,33 @@ export default function AdminExperimentQuestions() {
     }
   };
 
-  const handleDeleteFlow = (flow: AdminExperimentFlowItem) => {
-    if (!window.confirm(`确定删除实验流「${flow.name}」？\n其下所有题目也将被删除。`)) return;
-    adminExperimentFlowDelete(flow.id)
-      .then(() => {
-        toast.success('已删除实验流');
-        if (selectedFlowId === flow.id) setSelectedFlowId(null);
-        loadFlows();
-      })
-      .catch((err) => toast.error(err?.message || '删除失败'));
+  const handleDeleteFlow = async (flow: AdminExperimentFlowItem) => {
+    const secret = await requestSecret({
+      description: `确定删除实验流「${flow.name}」？其下所有题目也将被删除。`,
+    });
+    if (!secret) return;
+    try {
+      const res = await adminExperimentFlowDelete(flow.id, secret);
+      if (res.errCode !== 0) throw new Error(res.errMsg);
+      toast.success('已删除实验流');
+      if (selectedFlowId === flow.id) setSelectedFlowId(null);
+      loadFlows();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '删除失败');
+    }
   };
 
   const handleBatchDeleteFlows = async () => {
     const ids = flowSelection.selectedIds;
     if (ids.length === 0) return;
-    if (!window.confirm(`确定删除选中的 ${ids.length} 个实验流？其下题目也将被删除。`)) return;
+    const secret = await requestSecret({
+      description: `确定删除选中的 ${ids.length} 个实验流？其下题目也将被删除。`,
+    });
+    if (!secret) return;
     setFlowBatchBusy(true);
     try {
       const { ok, fail } = await deleteMany(ids, async (id) => {
-        const res = await adminExperimentFlowDelete(id);
+        const res = await adminExperimentFlowDelete(id, secret);
         if (res.errCode !== 0) throw new Error(res.errMsg);
       });
       if (fail) toast.error(`已删除 ${ok} 个实验流，失败 ${fail} 个`);
@@ -318,7 +333,7 @@ export default function AdminExperimentQuestions() {
     } else {
       setContentMode('text');
       setFormImageUrl('');
-      setFormTextContent(item.content.replace(/^\*\*【题目】\*\*\s*/m, '').replace(/^【题目】\s*/m, '').trim());
+      setFormTextContent(stripQuestionHeading(item.content).trim());
     }
     setQModal('edit');
   };
@@ -335,9 +350,7 @@ export default function AdminExperimentQuestions() {
       toast.error('请填写题目内容');
       return null;
     }
-    const raw = formTextContent.trim();
-    const withHeader = raw.startsWith('【题目】') || raw.startsWith('**【题目】**') ? raw : `【题目】\n\n${raw}`;
-    return formatQuestionContent(withHeader.replace(/^【题目】/, '**【题目】**'));
+    return formatQuestionContent(formTextContent.trim());
   };
 
   const handleSaveQuestion = async () => {
@@ -393,27 +406,35 @@ export default function AdminExperimentQuestions() {
     }
   };
 
-  const handleDeleteQuestion = (item: AdminExperimentQuestionItem) => {
+  const handleDeleteQuestion = async (item: AdminExperimentQuestionItem) => {
     if (!selectedFlowId) return;
-    if (!window.confirm(`确定删除题目「${item.title || item.id}」？`)) return;
-    adminExperimentFlowQuestionDelete(selectedFlowId, item.id)
-      .then(() => {
-        toast.success('已删除');
-        loadQuestions(selectedFlowId);
-        loadFlows();
-      })
-      .catch((err) => toast.error(err?.message || '删除失败'));
+    const secret = await requestSecret({
+      description: `确定删除题目「${item.title || item.id}」？`,
+    });
+    if (!secret) return;
+    try {
+      const res = await adminExperimentFlowQuestionDelete(selectedFlowId, item.id, secret);
+      if (res.errCode !== 0) throw new Error(res.errMsg);
+      toast.success('已删除');
+      loadQuestions(selectedFlowId);
+      loadFlows();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '删除失败');
+    }
   };
 
   const handleBatchDeleteQuestions = async () => {
     if (!selectedFlowId) return;
     const ids = questionSelection.selectedIds;
     if (ids.length === 0) return;
-    if (!window.confirm(`确定删除选中的 ${ids.length} 道题目？`)) return;
+    const secret = await requestSecret({
+      description: `确定删除选中的 ${ids.length} 道题目？`,
+    });
+    if (!secret) return;
     setBatchBusy(true);
     try {
       const { ok, fail } = await deleteMany(ids, async (id) => {
-        const res = await adminExperimentFlowQuestionDelete(selectedFlowId, id);
+        const res = await adminExperimentFlowQuestionDelete(selectedFlowId, id, secret);
         if (res.errCode !== 0) throw new Error(res.errMsg);
       });
       if (fail) toast.error(`已删除 ${ok} 道题，失败 ${fail} 道`);
@@ -444,7 +465,7 @@ export default function AdminExperimentQuestions() {
   };
 
   const getContentPreviewLabel = (content: string) =>
-    isImageQuestionContent(content) ? '[图片题目]' : content.replace(/^\*\*【题目】\*\*\s*/m, '').slice(0, 60);
+    isImageQuestionContent(content) ? '[图片题目]' : stripQuestionHeading(content).slice(0, 60);
 
   return (
     <div className="h-full min-h-0 flex flex-col overflow-hidden">
@@ -681,6 +702,20 @@ export default function AdminExperimentQuestions() {
                   />
                 </div>
               </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">单题时限（秒）</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1800}
+                  value={flowFormQuestionTimeLimit}
+                  onChange={(e) => setFlowFormQuestionTimeLimit(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                />
+                <p className="mt-1 text-xs text-slate-500">
+                  作答页不显示倒计时。到时语音提醒按 F9 进入下一题（最后一题提醒 F10）。填 0 关闭。
+                </p>
+              </div>
             </div>
             <div className="shrink-0 px-5 py-4 border-t border-slate-100 flex justify-end gap-2">
               <button type="button" onClick={() => setFlowModal(null)} className="px-4 py-2 rounded-lg border text-sm">取消</button>
@@ -759,6 +794,7 @@ export default function AdminExperimentQuestions() {
           </div>
         </div>
       )}
+      {secretDialog}
     </div>
   );
 }

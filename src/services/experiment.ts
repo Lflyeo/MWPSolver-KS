@@ -31,6 +31,7 @@ export async function experimentSnapshotUpload(
   sessionId: string,
   flowId: string,
   questionId: string,
+  questionIndex: number,
   dataUrl: string,
 ) {
   const blob = await dataUrlToBlob(dataUrl);
@@ -38,6 +39,7 @@ export async function experimentSnapshotUpload(
   form.append('session_id', sessionId);
   form.append('flow_id', flowId);
   form.append('question_id', questionId);
+  form.append('question_index', String(questionIndex));
   form.append('file', blob, `${questionId}.png`);
   return apiUploadForm<{ url: string }>('/experiment/snapshots', form);
 }
@@ -47,8 +49,9 @@ export async function captureAndUploadQuestionSnapshot(
   sessionId: string,
   flowId: string,
   questionId: string,
+  questionIndex: number,
 ) {
   const dataUrl = await captureElementSnapshot(element);
-  const res = await experimentSnapshotUpload(sessionId, flowId, questionId, dataUrl);
+  const res = await experimentSnapshotUpload(sessionId, flowId, questionId, questionIndex, dataUrl);
   return res.data?.url ?? '';
 }

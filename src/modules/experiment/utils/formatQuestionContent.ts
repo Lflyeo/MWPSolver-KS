@@ -9,17 +9,22 @@ export function extractQuestionImageUrl(content: string): string | null {
   return match?.[1] ?? null;
 }
 
+/** 去掉题干开头的「【题目】」标签，展示时只保留正文。 */
+export function stripQuestionHeading(content: string): string {
+  return content.replace(/^\s*(\*\*)?【题目】(\*\*)?\s*/u, '').replace(/^\s+/, '');
+}
+
 /** 判断是否为图片题目 */
 export function isImageQuestionContent(content: string): boolean {
   const url = extractQuestionImageUrl(content);
   if (!url) return false;
-  const withoutImage = content.replace(/!\[[^\]]*\]\([^)]+\)/g, '').replace(/\*\*【题目】\*\*/g, '').trim();
+  const withoutImage = stripQuestionHeading(content).replace(/!\[[^\]]*\]\([^)]+\)/g, '').trim();
   return withoutImage.length === 0;
 }
 
 /** 将常规数学写法转为可渲染的 Markdown + KaTeX */
 export function formatQuestionContent(raw: string): string {
-  const text = raw.trim();
+  const text = stripQuestionHeading(raw).trim();
   if (!text) return text;
   if (isImageQuestionContent(text) || text.startsWith('![')) return text;
 
@@ -63,5 +68,5 @@ function convertPlainMathSegment(segment: string): string {
 
 /** 构建图片题目内容 */
 export function buildImageQuestionContent(imageUrl: string): string {
-  return `**【题目】**\n\n![题目图片](${imageUrl})`;
+  return `![题目图片](${imageUrl})`;
 }

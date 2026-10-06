@@ -10,6 +10,7 @@ export type EventType =
   | 'question_snapshot'
   | 'rest_start'
   | 'rest_end'
+  | 'question_time_up'
   | 'stroke_start'
   | 'stroke_point'
   | 'stroke_end'
@@ -65,6 +66,7 @@ export type ExperimentFlow = {
   rest_break_enabled?: boolean;
   rest_break_seconds?: number;
   rest_break_every?: number;
+  question_time_limit_seconds?: number;
 };
 
 export type ExperimentSession = {

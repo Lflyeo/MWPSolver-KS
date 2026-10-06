@@ -296,8 +296,8 @@ export default function ProblemInput() {
   const selectedModelName = (modelOptions.find((m) => m.id === selectedModel)?.name ?? selectedModel) || '请选择模型';
 
   return (
-    <div className="flex flex-col h-full min-h-0">
-      <div className="shrink-0 flex items-center justify-between gap-4 mb-4">
+    <div className="flex flex-col h-full min-h-0 px-3 sm:px-5 lg:px-8">
+      <div className="shrink-0 flex items-center justify-between gap-4 mb-8 pt-2">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
@@ -345,7 +345,7 @@ export default function ProblemInput() {
       </div>
 
       {/* 对话区域 */}
-      <div className="flex-1 min-h-0 overflow-y-auto rounded-xl border border-gray-200 bg-gray-50/50 p-4 space-y-4">
+      <div className="flex-1 min-h-0 overflow-y-auto rounded-xl border border-gray-200 bg-gray-50/50 pt-8 px-8 sm:px-10 lg:px-12 pb-5 space-y-5">
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center py-12 text-gray-500">
             <BookOpen size={48} className="mb-3 text-gray-300" />
@@ -357,8 +357,8 @@ export default function ProblemInput() {
           if (msg.type === 'user') {
             return (
               <div key={msg.id} className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl rounded-br-md bg-blue-500 text-white px-4 py-3 shadow-sm">
-                  <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
+                <div className="max-w-[75%] rounded-2xl rounded-br-md bg-blue-500 text-white px-6 py-4 shadow-sm">
+                  <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
                 </div>
               </div>
             );
@@ -480,13 +480,13 @@ export default function ProblemInput() {
       </div>
 
       {/* 输入区 */}
-      <div className="shrink-0 mt-4">
-        <form onSubmit={handleSubmit} className="flex gap-2">
+      <div className="shrink-0 mt-6 pb-2">
+        <form onSubmit={handleSubmit} className="flex gap-3">
           <textarea
             value={problemText}
             onChange={(e) => setProblemText(e.target.value)}
             placeholder="输入数学题目..."
-            className="flex-1 min-h-[88px] px-4 py-3 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-300 resize-none text-sm"
+            className="flex-1 min-h-[88px] px-6 py-4 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-300 resize-none text-sm"
             disabled={isSubmitting}
           />
           <button

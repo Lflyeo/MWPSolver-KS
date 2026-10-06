@@ -2,9 +2,12 @@
 管理员端：用户管理、解题模型管理、认知实验管理。
 认证方式：请求头 X-Admin-Token 或 Authorization: Bearer <ADMIN_SECRET>，与 config.ADMIN_SECRET 一致即通过。
 """
+import io
 import json
 import time
-from fastapi import APIRouter, Depends, HTTPException, Query, Header, UploadFile, File
+import zipfile
+from fastapi import APIRouter, Depends, HTTPException, Query, Header, UploadFile, File, Body
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, and_, func
 from typing import Optional
@@ -16,6 +19,9 @@ from routers import solve as solve_router
 
 from config import settings
 from database import get_db
+from urllib.parse import quote
+
+from experiment_snapshots import sanitize_snapshot_person_name, snapshot_files_in_payload
 from models.user import User
 from models.solve_model import SolveModel
 from models.record import SolutionRecord
@@ -61,6 +67,7 @@ from schemas.admin import (
     AdminExperimentSessionListResponse,
     AdminExperimentSessionDetailItem,
     AdminExperimentSessionDetailResponse,
+    AdminConfirmSecretRequest,
 )
 from .auth import hash_password
 
@@ -78,6 +85,13 @@ def get_admin_token(
     if not token or token != settings.ADMIN_SECRET:
         raise HTTPException(status_code=401, detail="管理员认证失败")
     return token
+
+
+def reject_if_confirm_secret_invalid(secret: str) -> Optional[str]:
+    """二次确认密钥错误时返回错误文案，通过则返回 None。"""
+    if not (secret or "").strip() or secret.strip() != settings.ADMIN_SECRET:
+        return "删除确认密钥不正确"
+    return None
 
 
 @router.get("/users", response_model=AdminUserListResponse)
@@ -890,7 +904,7 @@ def _session_flow_labels(db: Session, row: ExperimentSession) -> tuple[str | Non
     flow = db.query(ExperimentFlow).filter(ExperimentFlow.id == fid).first()
     if flow:
         return fid, flow.name
-    return fid, f"{fid}（已删除）"
+    return fid, _archived_flow_label(fid)
 
 
 def _flow_item(db: Session, row: ExperimentFlow, session_count: int = 0) -> AdminExperimentFlowItem:
@@ -903,12 +917,20 @@ def _flow_item(db: Session, row: ExperimentFlow, session_count: int = 0) -> Admi
         rest_break_enabled=bool(getattr(row, "rest_break_enabled", True)),
         rest_break_seconds=int(getattr(row, "rest_break_seconds", 5) or 5),
         rest_break_every=max(1, int(getattr(row, "rest_break_every", 1) or 1)),
+        question_time_limit_seconds=max(0, int(getattr(row, "question_time_limit_seconds", 180) or 0)),
         question_count=_flow_question_count(db, row.id),
         session_count=session_count,
         archived=False,
         created_at=row.created_at.isoformat() if row.created_at else None,
         updated_at=row.updated_at.isoformat() if row.updated_at else None,
     )
+
+
+def _archived_flow_label(fid: str) -> str:
+    if "__" in fid:
+        live, hint = fid.split("__", 1)
+        return f"{live} 历史（{hint}）"
+    return f"{fid}（已删除）"
 
 
 def _archived_flow_ids_from_sessions(db: Session, existing_ids: set[str]) -> dict[str, int]:
@@ -959,8 +981,8 @@ def admin_list_experiment_flows(
             data.append(
                 AdminExperimentFlowItem(
                     id=fid,
-                    name=f"{fid}（已删除）",
-                    description="实验流已删除，以下为保留的作答记录",
+                    name=_archived_flow_label(fid),
+                    description="实验流已替换或删除，以下为保留的作答记录",
                     enabled=False,
                     question_count=0,
                     session_count=archived[fid],
@@ -988,6 +1010,7 @@ def admin_create_experiment_flow(
         rest_break_enabled=req.rest_break_enabled,
         rest_break_seconds=req.rest_break_seconds,
         rest_break_every=req.rest_break_every,
+        question_time_limit_seconds=req.question_time_limit_seconds,
     )
     try:
         db.add(row)
@@ -1023,6 +1046,8 @@ def admin_update_experiment_flow(
         row.rest_break_seconds = req.rest_break_seconds
     if req.rest_break_every is not None:
         row.rest_break_every = req.rest_break_every
+    if req.question_time_limit_seconds is not None:
+        row.question_time_limit_seconds = req.question_time_limit_seconds
     try:
         db.commit()
         db.refresh(row)
@@ -1033,7 +1058,15 @@ def admin_update_experiment_flow(
 
 
 @router.delete("/experiment-flows/{flow_id}", response_model=AdminCommonResponse)
-def admin_delete_experiment_flow(flow_id: str, db: Session = Depends(get_db), _: str = Depends(get_admin_token)):
+def admin_delete_experiment_flow(
+    flow_id: str,
+    req: AdminConfirmSecretRequest = Body(...),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_admin_token),
+):
+    mismatch = reject_if_confirm_secret_invalid(req.confirm_secret)
+    if mismatch:
+        return AdminCommonResponse(errCode=403, errMsg=mismatch, data={})
     row = db.query(ExperimentFlow).filter(ExperimentFlow.id == flow_id).first()
     if not row:
         return AdminCommonResponse(errCode=404, errMsg="实验流不存在", data={})
@@ -1127,9 +1160,13 @@ def admin_update_flow_question(
 def admin_delete_flow_question(
     flow_id: str,
     question_id: str,
+    req: AdminConfirmSecretRequest = Body(...),
     db: Session = Depends(get_db),
     _: str = Depends(get_admin_token),
 ):
+    mismatch = reject_if_confirm_secret_invalid(req.confirm_secret)
+    if mismatch:
+        return AdminCommonResponse(errCode=403, errMsg=mismatch, data={})
     row = db.query(ExperimentQuestion).filter(ExperimentQuestion.flow_id == flow_id, ExperimentQuestion.id == question_id).first()
     if not row:
         return AdminCommonResponse(errCode=404, errMsg="题目不存在", data={})
@@ -1154,17 +1191,14 @@ def admin_list_experiment_sessions(
     query = db.query(ExperimentSession).join(User, ExperimentSession.user_id == User.id, isouter=True)
     flow_key = flow_id.strip() if flow_id and flow_id.strip() else ""
     if flow_key:
+        payload_flow_id = func.json_unquote(func.json_extract(ExperimentSession.payload, "$.flowId"))
+        payload_flow_snake = func.json_unquote(func.json_extract(ExperimentSession.payload, "$.flow_id"))
         query = query.filter(
             or_(
                 ExperimentSession.flow_id == flow_key,
                 and_(
                     or_(ExperimentSession.flow_id.is_(None), ExperimentSession.flow_id == ""),
-                    or_(
-                        ExperimentSession.payload.like(f'%"flowId": "{flow_key}"%'),
-                        ExperimentSession.payload.like(f'%"flowId":"{flow_key}"%'),
-                        ExperimentSession.payload.like(f'%"flow_id": "{flow_key}"%'),
-                        ExperimentSession.payload.like(f'%"flow_id":"{flow_key}"%'),
-                    ),
+                    or_(payload_flow_id == flow_key, payload_flow_snake == flow_key),
                 ),
             )
         )
@@ -1204,6 +1238,99 @@ def admin_list_experiment_sessions(
     return AdminExperimentSessionListResponse(data=data, total=total)
 
 
+def _sessions_for_flow(db: Session, flow_id: str) -> list[ExperimentSession]:
+    flow_key = flow_id.strip()
+    payload_flow_id = func.json_unquote(func.json_extract(ExperimentSession.payload, "$.flowId"))
+    payload_flow_snake = func.json_unquote(func.json_extract(ExperimentSession.payload, "$.flow_id"))
+    return (
+        db.query(ExperimentSession)
+        .filter(
+            or_(
+                ExperimentSession.flow_id == flow_key,
+                and_(
+                    or_(ExperimentSession.flow_id.is_(None), ExperimentSession.flow_id == ""),
+                    or_(payload_flow_id == flow_key, payload_flow_snake == flow_key),
+                ),
+            )
+        )
+        .order_by(ExperimentSession.created_at.asc())
+        .all()
+    )
+
+
+def _snapshot_zip_filename(flow_key: str, person_names: list[str | None]) -> str:
+    safe_flow = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in flow_key) or "flow"
+    tail = f"{safe_flow}-snapshots.zip"
+    unique: list[str] = []
+    for name in person_names:
+        safe = sanitize_snapshot_person_name(name)
+        if safe not in unique:
+            unique.append(safe)
+    if not unique:
+        return tail
+    prefix = "_".join(unique)
+    if len(prefix) > 80:
+        prefix = prefix[:80].rstrip("_.")
+    return f"{prefix}_{tail}"
+
+
+def _zip_entry_name(filename: str, session_id: str, used: set[str]) -> str:
+    if filename not in used:
+        used.add(filename)
+        return filename
+    path = Path(filename)
+    suffix = (session_id.rsplit("-", 1)[-1] or session_id)[:12]
+    candidate = f"{path.stem}_{suffix}{path.suffix}"
+    n = 2
+    while candidate in used:
+        candidate = f"{path.stem}_{suffix}-{n}{path.suffix}"
+        n += 1
+    used.add(candidate)
+    return candidate
+
+
+@router.get("/experiment-sessions/snapshots.zip")
+def admin_download_flow_snapshots(
+    flow_id: str = Query(..., description="实验流 ID"),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_admin_token),
+):
+    flow_key = flow_id.strip()
+    if not flow_key:
+        return JSONResponse(status_code=400, content={"errCode": 400, "errMsg": "缺少实验流", "data": None})
+    rows = _sessions_for_flow(db, flow_key)
+    user_ids = {row.user_id for row in rows if row.user_id}
+    users = {
+        user.id: user
+        for user in db.query(User).filter(User.id.in_(user_ids)).all()
+    } if user_ids else {}
+    buffer = io.BytesIO()
+    used: set[str] = set()
+    count = 0
+    person_names: list[str] = []
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for row in rows:
+            files = snapshot_files_in_payload(row.payload)
+            if not files:
+                continue
+            person_names.append(user_display_name(users.get(row.user_id)) if row.user_id else None)
+            for path in files:
+                archive.write(path, _zip_entry_name(path.name, row.id, used))
+                count += 1
+    if count == 0:
+        return JSONResponse(status_code=404, content={"errCode": 404, "errMsg": "该实验流暂无快照", "data": None})
+    filename = _snapshot_zip_filename(flow_key, person_names)
+    ascii_name = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "-_.") else "_" for ch in filename) or "snapshots.zip"
+    buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}",
+        },
+    )
+
+
 @router.get("/experiment-sessions/{session_id}", response_model=AdminExperimentSessionDetailResponse)
 def admin_get_experiment_session(session_id: str, db: Session = Depends(get_db), _: str = Depends(get_admin_token)):
     row = db.query(ExperimentSession).filter(ExperimentSession.id == session_id).first()
@@ -1239,7 +1366,15 @@ def admin_get_experiment_session(session_id: str, db: Session = Depends(get_db),
 
 
 @router.delete("/experiment-sessions/{session_id}", response_model=AdminCommonResponse)
-def admin_delete_experiment_session(session_id: str, db: Session = Depends(get_db), _: str = Depends(get_admin_token)):
+def admin_delete_experiment_session(
+    session_id: str,
+    req: AdminConfirmSecretRequest = Body(...),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_admin_token),
+):
+    mismatch = reject_if_confirm_secret_invalid(req.confirm_secret)
+    if mismatch:
+        return AdminCommonResponse(errCode=403, errMsg=mismatch, data={})
     row = db.query(ExperimentSession).filter(ExperimentSession.id == session_id).first()
     if not row:
         return AdminCommonResponse(errCode=404, errMsg="会话不存在", data={})

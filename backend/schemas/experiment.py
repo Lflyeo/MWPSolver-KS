@@ -10,6 +10,7 @@ class ExperimentFlowItem(BaseModel):
     rest_break_enabled: bool = True
     rest_break_seconds: int = 5
     rest_break_every: int = 1
+    question_time_limit_seconds: int = 180
 
 
 class ExperimentFlowDetailResponse(BaseModel):

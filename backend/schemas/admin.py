@@ -33,6 +33,12 @@ class AdminCommonResponse(BaseModel):
     data: dict = Field(default_factory=dict)
 
 
+class AdminConfirmSecretRequest(BaseModel):
+    """破坏性操作二次确认：再次提交 ADMIN_SECRET。"""
+
+    confirm_secret: str = Field(..., min_length=1, description="再次输入 ADMIN_SECRET")
+
+
 class AdminUserUpdateRequest(BaseModel):
     avatar_url: Optional[str] = Field(None, max_length=512)
     real_name: Optional[str] = Field(None, max_length=64)
@@ -224,6 +230,7 @@ class AdminExperimentFlowItem(BaseModel):
     rest_break_enabled: bool = True
     rest_break_seconds: int = 5
     rest_break_every: int = 1
+    question_time_limit_seconds: int = 180
     question_count: int = 0
     session_count: int = 0
     archived: bool = False
@@ -252,6 +259,7 @@ class AdminExperimentFlowCreateRequest(BaseModel):
     rest_break_enabled: bool = True
     rest_break_seconds: int = Field(default=5, ge=0, le=300)
     rest_break_every: int = Field(default=1, ge=1, le=100)
+    question_time_limit_seconds: int = Field(default=180, ge=0, le=1800, description="单题作答时限秒数，0 关闭")
 
 
 class AdminExperimentFlowUpdateRequest(BaseModel):
@@ -262,6 +270,7 @@ class AdminExperimentFlowUpdateRequest(BaseModel):
     rest_break_enabled: Optional[bool] = None
     rest_break_seconds: Optional[int] = Field(default=None, ge=0, le=300)
     rest_break_every: Optional[int] = Field(default=None, ge=1, le=100)
+    question_time_limit_seconds: Optional[int] = Field(default=None, ge=0, le=1800)
 
 
 class AdminExperimentQuestionItem(BaseModel):
@@ -340,6 +349,7 @@ class AdminSamplingImportRequest(BaseModel):
         default=None,
         description="仅导入指定被试，如 ['P001','P002']；为空则全部导入",
     )
+    confirm_secret: str = Field(..., min_length=1, description="再次输入 ADMIN_SECRET 以确认导入/替换")
 
 
 class AdminExperimentSessionItem(UserProfileFields):

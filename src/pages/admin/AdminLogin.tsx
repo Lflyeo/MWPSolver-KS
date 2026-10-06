@@ -1,23 +1,25 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Lock, Shield } from 'lucide-react';
 import { toast } from 'sonner';
 import { setAdminToken, clearAdminToken, adminUsersList } from '@/services/admin';
 
 export default function AdminLogin() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [secret, setSecret] = useState('');
   const [loading, setLoading] = useState(false);
+  const autoLoginTried = useRef(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!secret.trim()) {
+  const loginWithSecret = async (raw: string) => {
+    const value = raw.trim();
+    if (!value) {
       toast.error('请输入管理员密钥');
       return;
     }
     setLoading(true);
     try {
-      setAdminToken(secret.trim());
+      setAdminToken(value);
       await adminUsersList({ page: 1, pageSize: 1 });
       toast.success('验证成功');
       navigate('/admin/users', { replace: true });
@@ -29,6 +31,22 @@ export default function AdminLogin() {
       setLoading(false);
     }
   };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await loginWithSecret(secret);
+  };
+
+  useEffect(() => {
+    if (autoLoginTried.current) return;
+    const fromQuery = (searchParams.get('secret') || searchParams.get('token') || '').trim();
+    if (!fromQuery) return;
+    autoLoginTried.current = true;
+    setSecret(fromQuery);
+    void loginWithSecret(fromQuery);
+    // one-shot auto login from launcher URL
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-center p-4">
@@ -56,6 +74,7 @@ export default function AdminLogin() {
                   placeholder="ADMIN_SECRET"
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-400"
                   autoComplete="off"
+                  disabled={loading}
                 />
               </div>
             </div>

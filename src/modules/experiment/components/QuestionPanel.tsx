@@ -8,6 +8,7 @@ import type Konva from 'konva';
 import type { KonvaEventObject } from 'konva/lib/Node';
 import { getAssetUrl } from '@/lib/api';
 import type { DrawingStroke, EventType, StrokePoint } from '../types/experiment';
+import { stripQuestionHeading } from '../utils/formatQuestionContent';
 
 const ANNOTATION_COLOR = '#1a1a1a';
 const ANNOTATION_WIDTH = 2.5;
@@ -154,7 +155,7 @@ export function QuestionPanel({
     <section
       ref={sectionRef}
       className={`experiment-aoi experiment-aoi--question relative h-auto rounded-[12px] border-2 border-dashed border-[#e07b39] bg-[#faf8f4] select-none ${
-        minimal ? 'px-7 py-4' : 'flex flex-col min-h-0 px-8 py-6'
+        minimal ? 'px-12 pt-8 pb-6' : 'flex flex-col min-h-0 px-8 py-6'
       }`}
       aria-label="题目区域"
     >
@@ -194,7 +195,7 @@ export function QuestionPanel({
               ),
             }}
           >
-            {content}
+            {stripQuestionHeading(content)}
           </ReactMarkdown>
         </div>
 

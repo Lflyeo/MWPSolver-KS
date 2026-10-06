@@ -178,6 +178,12 @@ def migrate_experiment_schema(db: Session) -> list[str]:
                 "ALTER TABLE experiment_flows ADD COLUMN rest_break_every INT DEFAULT 1 COMMENT '每完成多少题休息一次'",
             )
             steps.append("added experiment_flows.rest_break_every")
+        if not _column_exists(inspector, "experiment_flows", "question_time_limit_seconds"):
+            _exec(
+                conn,
+                "ALTER TABLE experiment_flows ADD COLUMN question_time_limit_seconds INT DEFAULT 180 COMMENT '单题作答时限秒数，0关闭'",
+            )
+            steps.append("added experiment_flows.question_time_limit_seconds")
 
     if _table_exists(inspector, "experiment_questions"):
         # 刷新 inspector，避免前面 ALTER 后缓存过期
@@ -201,6 +207,26 @@ def migrate_experiment_schema(db: Session) -> list[str]:
             pass
 
     db.commit()
+
+    try:
+        from sampling.import_to_experiment import archive_stale_sessions_for_all_flows
+
+        stale = archive_stale_sessions_for_all_flows(db)
+        if stale:
+            db.commit()
+            steps.append(f"archived stale experiment sessions ({stale})")
+    except Exception:
+        db.rollback()
+
+    try:
+        from experiment_snapshots import rename_existing_snapshots
+
+        renamed = rename_existing_snapshots(db)
+        if renamed:
+            steps.append(f"renamed experiment snapshots ({renamed})")
+    except Exception:
+        db.rollback()
+
     return steps
 
 

@@ -29,7 +29,9 @@ import {
   saveGuideTourSession,
 } from '../utils/experimentGuideTourSession';
 import { exitExperimentFullscreen } from '../utils/experimentFullscreen';
-import { speakExperimentPrompt } from '../utils/experimentSpeech';
+import { cancelExperimentSpeech, speakExperimentPrompt } from '../utils/experimentSpeech';
+import { isExperimentF9Locked, lockExperimentF9 } from '../utils/experimentF9Guard';
+import { useQuestionTimeLimit } from '../hooks/useQuestionTimeLimit';
 import type { ExperimentFlow, QuestionItem } from '../types/experiment';
 
 type RestState = {
@@ -94,8 +96,47 @@ export default function ExperimentRunPage() {
   const strokes = getCurrentStrokes();
   const isResting = restState !== null;
   const allowDraw = canDraw && !isResting && !isGuideTourRun;
+  const questionTimeLimitSeconds = Math.max(0, flow?.question_time_limit_seconds ?? 180);
+  const questionTimerActive =
+    session.status === 'running' &&
+    !loading &&
+    !!currentQuestion &&
+    !isResting &&
+    !isGuideTourRun &&
+    !!currentQuestionId &&
+    !isQuestionFinished(currentQuestionId);
+
+  const handleQuestionTimeUp = useCallback(
+    (questionId: string) => {
+      if (questionId !== currentQuestionId) return;
+      if (isQuestionFinished(questionId) || restingRef.current) return;
+      recordEvent('question_time_up', {
+        questionId,
+        seconds: questionTimeLimitSeconds,
+        isLastQuestion,
+      });
+      if (isLastQuestion) {
+        speakExperimentPrompt('作答时间到，请按 F10 结束实验');
+        return;
+      }
+      speakExperimentPrompt('作答时间到，请按 F9 进入下一题');
+    },
+    [currentQuestionId, isLastQuestion, isQuestionFinished, questionTimeLimitSeconds, recordEvent],
+  );
+
+  useQuestionTimeLimit({
+    active: questionTimerActive,
+    questionId: currentQuestionId,
+    seconds: questionTimeLimitSeconds,
+    onTimeUp: handleQuestionTimeUp,
+  });
 
   useExperimentRunImmersive(Boolean(flowId));
+
+  useEffect(() => {
+    if (!currentQuestionId || session.status !== 'running') return;
+    lockExperimentF9();
+  }, [currentQuestionId, session.status]);
 
   useEffect(() => {
     if (!flowId) {
@@ -177,17 +218,20 @@ export default function ExperimentRunPage() {
         session.sessionId,
         flowId,
         currentQuestionId,
+        session.currentQuestionIndex + 1,
       );
       if (url) setQuestionSnapshot(currentQuestionId, url);
     } catch (err) {
       console.error('屏幕快照失败', err);
     }
-  }, [currentQuestionId, flowId, isQuestionFinished, session.sessionId, setQuestionSnapshot]);
+  }, [currentQuestionId, flowId, isQuestionFinished, session.currentQuestionIndex, session.sessionId, setQuestionSnapshot]);
 
   const handleFinishQuestion = useCallback(async () => {
     if (processingRef.current || restingRef.current || isResting || !currentQuestionId || isGuideTourRun) return;
     if (isQuestionFinished(currentQuestionId)) return;
+    cancelExperimentSpeech();
     processingRef.current = true;
+    lockExperimentF9();
     try {
       await captureCurrentSnapshot();
       finishCurrentQuestion();
@@ -233,6 +277,7 @@ export default function ExperimentRunPage() {
 
   const handleEndExperiment = useCallback(async () => {
     if (processingRef.current || isGuideTourRun) return;
+    cancelExperimentSpeech();
     processingRef.current = true;
     try {
       restingRef.current = false;
@@ -250,6 +295,7 @@ export default function ExperimentRunPage() {
   const handleRestComplete = useCallback(() => {
     if (!restingRef.current) return;
     restingRef.current = false;
+    lockExperimentF9();
     recordEvent('rest_end');
     setRestState(null);
     advanceToNextQuestion();
@@ -263,10 +309,12 @@ export default function ExperimentRunPage() {
         if (e.repeat) return;
         // 休息倒计时中忽略；倒计时结束后由休息层自行监听 F9 继续
         if (restingRef.current) return;
+        if (isExperimentF9Locked()) return;
         if (currentQuestionId && isLastQuestion && isQuestionFinished(currentQuestionId)) {
           speakExperimentPrompt('已经是最后一题，请按 F10 结束实验');
           return;
         }
+        lockExperimentF9();
         void handleFinishQuestion();
       }
       if (e.key === 'F10') {
@@ -380,7 +428,7 @@ export default function ExperimentRunPage() {
         >
           {showContent && (
             <>
-              <main ref={captureRef} className="flex flex-1 min-h-0 flex-col overflow-hidden px-6 py-2">
+              <main ref={captureRef} className="flex flex-1 min-h-0 flex-col overflow-hidden px-14 pt-10 pb-4 sm:px-16 sm:pt-12">
                 <div className="relative flex flex-1 min-h-0 flex-col overflow-hidden">
                   <div
                     key={currentQuestionId}
@@ -393,7 +441,7 @@ export default function ExperimentRunPage() {
                     />
                   </div>
 
-                  <div className="relative z-0 mt-2 flex min-h-0 flex-1 flex-col">
+                  <div className="relative z-0 mt-4 flex min-h-0 flex-1 flex-col">
                     <AnswerCanvas
                       ref={answerCanvasRef}
                       strokes={[]}

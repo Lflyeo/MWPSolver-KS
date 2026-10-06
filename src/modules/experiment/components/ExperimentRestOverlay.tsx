@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ExperimentOverlayShell } from './ExperimentOverlayShell';
+import { isExperimentF9Locked, lockExperimentF9 } from '../utils/experimentF9Guard';
 import { cancelExperimentSpeech, speakExperimentPrompt } from '../utils/experimentSpeech';
 
 interface ExperimentRestOverlayProps {
@@ -21,6 +22,7 @@ export function ExperimentRestOverlay({
   const [awaitingContinue, setAwaitingContinue] = useState(false);
   const [wasShown, setWasShown] = useState(show);
   const onCompleteRef = useRef(onComplete);
+  const continueLockedRef = useRef(false);
   onCompleteRef.current = onComplete;
 
   if (show !== wasShown) {
@@ -28,6 +30,7 @@ export function ExperimentRestOverlay({
     if (show && seconds > 0) {
       setRemaining(seconds);
       setAwaitingContinue(false);
+      continueLockedRef.current = false;
     }
     if (!show) {
       setAwaitingContinue(false);
@@ -67,7 +70,9 @@ export function ExperimentRestOverlay({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'F9') return;
       e.preventDefault();
-      if (e.repeat) return;
+      if (e.repeat || continueLockedRef.current || isExperimentF9Locked()) return;
+      continueLockedRef.current = true;
+      lockExperimentF9();
       cancelExperimentSpeech();
       onCompleteRef.current();
     };

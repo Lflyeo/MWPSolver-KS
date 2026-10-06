@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from database import get_db
-from routers.admin import get_admin_token
+from routers.admin import get_admin_token, reject_if_confirm_secret_invalid
 from schemas.admin import (
+    AdminConfirmSecretRequest,
     AdminSamplingImportRequest,
     AdminSamplingRunRequest,
 )
@@ -23,7 +25,7 @@ from sampling.import_to_experiment import (
     import_plan_to_preview_dict,
     load_assignments,
 )
-from sampling.pipeline import list_output_seeds, resolve_run_dir, run_sampling_pipeline
+from sampling.pipeline import list_output_seeds, output_root, resolve_run_dir, run_sampling_pipeline
 
 router = APIRouter(prefix="/admin/experiment-sampling", tags=["管理员-实验抽样"])
 
@@ -155,12 +157,39 @@ def admin_get_sampling_file(
     return FileResponse(path, media_type=media, filename=filename)
 
 
+@router.delete("/outputs/{run_id}")
+def admin_delete_sampling_output(
+    run_id: str,
+    req: AdminConfirmSecretRequest = Body(...),
+    _: str = Depends(get_admin_token),
+):
+    mismatch = reject_if_confirm_secret_invalid(req.confirm_secret)
+    if mismatch:
+        return {"errCode": 403, "errMsg": mismatch, "data": None}
+    try:
+        out_dir = resolve_run_dir(run_id)
+    except ValueError as e:
+        return {"errCode": 400, "errMsg": str(e), "data": None}
+    if not out_dir.exists() or not out_dir.is_dir():
+        return {"errCode": 404, "errMsg": f"未找到产物 {run_id}", "data": None}
+    if out_dir.resolve().parent != output_root().resolve():
+        return {"errCode": 400, "errMsg": "非法产物路径", "data": None}
+    try:
+        shutil.rmtree(out_dir)
+    except Exception as e:
+        return {"errCode": 500, "errMsg": f"删除失败: {e}", "data": None}
+    return {"errCode": 0, "errMsg": "success", "data": {"run_id": run_id}}
+
+
 @router.post("/import")
 def admin_import_sampling(
     req: AdminSamplingImportRequest,
     db: Session = Depends(get_db),
     _: str = Depends(get_admin_token),
 ):
+    mismatch = reject_if_confirm_secret_invalid(req.confirm_secret)
+    if mismatch:
+        return {"errCode": 403, "errMsg": mismatch, "data": None}
     run_id = (req.run_id or "").strip() or (str(req.seed) if req.seed is not None else "")
     if not run_id:
         return {"errCode": 400, "errMsg": "缺少 run_id", "data": None}

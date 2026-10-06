@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, Trash2, Eye, Download, ExternalLink, ImageIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { getAssetUrl } from '@/lib/api';
@@ -13,6 +13,7 @@ import {
   adminExperimentSessionsList,
   adminExperimentSessionDetail,
   adminExperimentSessionDelete,
+  adminDownloadFlowSnapshots,
   type AdminExperimentFlowItem,
   type AdminExperimentSessionItem,
   type AdminExperimentSessionDetailItem,
@@ -20,8 +21,19 @@ import {
 import { exportPayloadAsCsv, exportPayloadAsJson } from '@/modules/experiment/utils/exportExperimentData';
 import { formatUserLabel, formatUserProfileSummary, hasUserIdentity } from '@/types/userProfile';
 import { BatchDeleteButton, SelectCheckbox, deleteMany, useRowSelection } from './batchSelect';
+import { useAdminSecretConfirm } from './AdminSecretConfirmDialog';
+
+function snapshotFileName(url: string) {
+  const name = url.split('?')[0].split('/').pop() || '';
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
 
 export default function AdminExperimentData() {
+  const { requestSecret, dialog: secretDialog } = useAdminSecretConfirm();
   const [flows, setFlows] = useState<AdminExperimentFlowItem[]>([]);
   const [selectedFlowId, setSelectedFlowId] = useState('');
   const [list, setList] = useState<AdminExperimentSessionItem[]>([]);
@@ -33,7 +45,11 @@ export default function AdminExperimentData() {
   const [detail, setDetail] = useState<AdminExperimentSessionDetailItem | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  const [zipping, setZipping] = useState(false);
   const selection = useRowSelection(list.map((item) => item.id), `${page}|${keyword}|${selectedFlowId}`);
+  const selectedFlowIdRef = useRef(selectedFlowId);
+  const fetchGenRef = useRef(0);
+  selectedFlowIdRef.current = selectedFlowId;
 
   useEffect(() => {
     adminExperimentFlowsList({ include_archived: true })
@@ -47,25 +63,35 @@ export default function AdminExperimentData() {
 
   const fetchList = useCallback(
     (p: number) => {
-      if (!selectedFlowId) {
+      const flowId = selectedFlowId;
+      if (!flowId) {
+        fetchGenRef.current += 1;
         setList([]);
         setTotal(0);
         setLoading(false);
         return;
       }
+      const gen = ++fetchGenRef.current;
       setLoading(true);
       adminExperimentSessionsList({
         page: p,
         pageSize,
         keyword: keyword || undefined,
-        flow_id: selectedFlowId,
+        flow_id: flowId,
       })
         .then((res) => {
+          if (gen !== fetchGenRef.current || selectedFlowIdRef.current !== flowId) return;
           setList(res.data || []);
           setTotal((res as { total?: number }).total ?? 0);
         })
-        .catch((err) => toast.error(err?.message || '加载失败'))
-        .finally(() => setLoading(false));
+        .catch((err) => {
+          if (gen !== fetchGenRef.current || selectedFlowIdRef.current !== flowId) return;
+          toast.error(err?.message || '加载失败');
+        })
+        .finally(() => {
+          if (gen !== fetchGenRef.current || selectedFlowIdRef.current !== flowId) return;
+          setLoading(false);
+        });
     },
     [keyword, pageSize, selectedFlowId],
   );
@@ -75,10 +101,24 @@ export default function AdminExperimentData() {
   }, [fetchList, page]);
 
   useEffect(() => {
+    setList([]);
+    setTotal(0);
     setPage(1);
   }, [keyword, selectedFlowId]);
 
   const selectedFlow = flows.find((f) => f.id === selectedFlowId);
+
+  const handleDownloadSnapshots = async () => {
+    if (!selectedFlowId || zipping) return;
+    setZipping(true);
+    try {
+      await adminDownloadFlowSnapshots(selectedFlowId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '下载快照失败');
+    } finally {
+      setZipping(false);
+    }
+  };
 
   const openDetail = (id: string) => {
     setDetailLoading(true);
@@ -89,25 +129,33 @@ export default function AdminExperimentData() {
       .finally(() => setDetailLoading(false));
   };
 
-  const handleDelete = (item: AdminExperimentSessionItem) => {
-    if (!window.confirm(`确定删除该用户的实验数据？\n会话：${item.id}`)) return;
-    adminExperimentSessionDelete(item.id)
-      .then(() => {
-        toast.success('已删除');
-        if (detail?.id === item.id) setDetail(null);
-        fetchList(page);
-      })
-      .catch((err) => toast.error(err?.message || '删除失败'));
+  const handleDelete = async (item: AdminExperimentSessionItem) => {
+    const secret = await requestSecret({
+      description: `确定删除该用户的实验数据？\n会话：${item.id}`,
+    });
+    if (!secret) return;
+    try {
+      const res = await adminExperimentSessionDelete(item.id, secret);
+      if (res.errCode !== 0) throw new Error(res.errMsg);
+      toast.success('已删除');
+      if (detail?.id === item.id) setDetail(null);
+      fetchList(page);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '删除失败');
+    }
   };
 
   const handleBatchDelete = async () => {
     const ids = selection.selectedIds;
     if (ids.length === 0) return;
-    if (!window.confirm(`确定删除选中的 ${ids.length} 条实验数据？`)) return;
+    const secret = await requestSecret({
+      description: `确定删除选中的 ${ids.length} 条实验数据？`,
+    });
+    if (!secret) return;
     setBatchBusy(true);
     try {
       const { ok, fail } = await deleteMany(ids, async (id) => {
-        const res = await adminExperimentSessionDelete(id);
+        const res = await adminExperimentSessionDelete(id, secret);
         if (res.errCode !== 0) throw new Error(res.errMsg);
       });
       if (fail) toast.error(`已删除 ${ok} 条，失败 ${fail} 条`);
@@ -147,7 +195,10 @@ export default function AdminExperimentData() {
         <label className="text-sm text-slate-600">实验流：</label>
         <select
           value={selectedFlowId}
-          onChange={(e) => setSelectedFlowId(e.target.value)}
+          onChange={(e) => {
+            setSelectedFlowId(e.target.value);
+            setPage(1);
+          }}
           className="px-3 py-2 rounded-lg border border-slate-200 text-sm min-w-[220px]"
         >
           {flows.length === 0 && <option value="">暂无实验流</option>}
@@ -155,17 +206,26 @@ export default function AdminExperimentData() {
             <option key={f.id} value={f.id}>
               {f.archived
                 ? `${f.name}（${f.session_count ?? 0} 条记录）`
-                : `${f.name}（${f.question_count} 题）`}
+                : `${f.name} · ${f.id}（${f.question_count} 题）`}
             </option>
           ))}
         </select>
         {selectedFlow && (
           <span className="text-xs text-slate-500">
             {selectedFlow.archived
-              ? `查看已删除实验流「${selectedFlow.id}」保留的作答数据`
+              ? `查看「${selectedFlow.id}」保留的历史作答`
               : `查看「${selectedFlow.name}」中被试的作答数据`}
           </span>
         )}
+        <button
+          type="button"
+          disabled={!selectedFlowId || zipping}
+          onClick={() => void handleDownloadSnapshots()}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          <Download size={14} />
+          {zipping ? '打包中…' : '下载本流全部快照'}
+        </button>
       </div>
 
       <div className="flex-1 min-h-0 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
@@ -197,6 +257,7 @@ export default function AdminExperimentData() {
                     <SelectCheckbox checked={selection.allChecked} indeterminate={selection.someChecked} onChange={selection.toggleAll} label="全选本页" />
                   </th>
                   <th className="text-left py-3 px-4 font-medium text-slate-700">用户</th>
+                  <th className="text-left py-3 px-4 font-medium text-slate-700">实验流 ID</th>
                   <th className="text-left py-3 px-4 font-medium text-slate-700">会话 ID</th>
                   <th className="text-left py-3 px-4 font-medium text-slate-700">状态</th>
                   <th className="text-left py-3 px-4 font-medium text-slate-700">题目数</th>
@@ -218,6 +279,7 @@ export default function AdminExperimentData() {
                         <span className="text-slate-400">匿名</span>
                       )}
                     </td>
+                    <td className="py-3 px-4 font-mono text-xs">{item.flow_id || '-'}</td>
                     <td className="py-3 px-4 font-mono text-xs">{item.id}</td>
                     <td className="py-3 px-4">{item.status}</td>
                     <td className="py-3 px-4">{item.question_count}</td>
@@ -352,7 +414,7 @@ export default function AdminExperimentData() {
                           <div key={`${snap.questionId}-${snap.index}`} className="rounded-lg border border-slate-200 overflow-hidden bg-slate-50">
                             <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-slate-200 bg-white text-xs text-slate-600">
                               <span>
-                                第 {snap.index} 题 · <span className="font-mono">{snap.questionId}</span>
+                                第 {snap.index} 题 · <span className="font-mono">{snapshotFileName(snap.url) || snap.questionId}</span>
                                 {durationByQuestionId.has(snap.questionId) ? (
                                   <span className="ml-2 text-slate-800 font-medium">
                                     用时 {formatDuration(durationByQuestionId.get(snap.questionId) ?? 0)}
@@ -398,6 +460,7 @@ export default function AdminExperimentData() {
           </div>
         </div>
       )}
+      {secretDialog}
     </div>
   );
 }

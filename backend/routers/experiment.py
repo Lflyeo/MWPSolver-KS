@@ -2,7 +2,6 @@
 认知实验：实验流、题目读取（用户端）、实验数据提交。
 """
 import json
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -13,7 +12,10 @@ from sqlalchemy import func
 
 from config import settings
 from database import get_db
+from experiment_snapshots import snapshot_filename, snapshot_public_url
 from models.experiment_flow import ExperimentFlow
+from models.user import User
+from user_profile import user_display_name
 from models.experiment_question import ExperimentQuestion
 from models.experiment_session import ExperimentSession
 from routers.auth import get_current_user_optional
@@ -204,6 +206,7 @@ def _flow_item(db: Session, row: ExperimentFlow) -> ExperimentFlowItem:
         rest_break_enabled=bool(getattr(row, "rest_break_enabled", True)),
         rest_break_seconds=int(getattr(row, "rest_break_seconds", 5) or 5),
         rest_break_every=max(1, int(getattr(row, "rest_break_every", 1) or 1)),
+        question_time_limit_seconds=max(0, int(getattr(row, "question_time_limit_seconds", 180) or 0)),
     )
 
 
@@ -299,17 +302,27 @@ def _get_experiment_snapshot_upload_dir(flow_id: str, session_id: str) -> Path:
     return d
 
 
+def _safe_path_id(value: str) -> str:
+    text = (value or "").strip()
+    if not text or any(ch in text for ch in "/\\") or ".." in text:
+        return ""
+    return text
+
+
 @router.post("/snapshots", response_model=ExperimentSessionSubmitResponse)
 def upload_question_snapshot(
     session_id: str = Form(...),
     flow_id: str = Form(...),
     question_id: str = Form(...),
+    question_index: int = Form(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    current_user_id: Optional[str] = Depends(get_current_user_optional),
 ):
-    """上传单题屏幕快照（结束该题前调用）。"""
-    _ = db
-    if not session_id.strip() or not flow_id.strip() or not question_id.strip():
+    """上传单题屏幕快照（结束该题前调用）。文件名为「姓名P题号」。"""
+    safe_session = _safe_path_id(session_id)
+    safe_flow = _safe_path_id(flow_id)
+    if not safe_session or not safe_flow or not question_id.strip() or question_index < 1:
         return ExperimentSessionSubmitResponse(errCode=400, errMsg="参数不完整", data={})
     if not file.filename:
         return ExperimentSessionSubmitResponse(errCode=400, errMsg="请选择文件", data={})
@@ -327,14 +340,14 @@ def upload_question_snapshot(
             errMsg=f"图片大小不能超过 {settings.AVATAR_MAX_BYTES * 2 // (1024 * 1024)}MB",
             data={},
         )
-    upload_dir = _get_experiment_snapshot_upload_dir(flow_id.strip(), session_id.strip())
-    safe_qid = "".join(c if c.isalnum() or c in "-_" else "_" for c in question_id.strip())
-    name = f"{safe_qid}_{uuid.uuid4().hex[:8]}{ext}"
+    upload_dir = _get_experiment_snapshot_upload_dir(safe_flow, safe_session)
+    user = db.query(User).filter(User.id == current_user_id).first() if current_user_id else None
+    name = snapshot_filename(user_display_name(user), question_index, ext)
     path = upload_dir / name
     try:
         with open(path, "wb") as f:
             f.write(content)
     except Exception as e:
         return ExperimentSessionSubmitResponse(errCode=500, errMsg=f"保存失败: {e}", data={})
-    url_path = f"/api/{settings.UPLOAD_DIR}/experiment-snapshots/{flow_id.strip()}/{session_id.strip()}/{name}"
+    url_path = snapshot_public_url(safe_flow, safe_session, name)
     return ExperimentSessionSubmitResponse(errCode=0, errMsg="success", data={"url": url_path})

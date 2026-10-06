@@ -1,5 +1,6 @@
-import { type RefObject, useEffect } from 'react';
+import { type RefObject, useEffect, useRef } from 'react';
 import { ExperimentOverlayShell } from './ExperimentOverlayShell';
+import { isExperimentF9Locked, lockExperimentF9 } from '../utils/experimentF9Guard';
 
 interface EnterToStartOverlayProps {
   show: boolean;
@@ -9,14 +10,21 @@ interface EnterToStartOverlayProps {
 }
 
 export function EnterToStartOverlay({ show, onStart, displayRef, enterEnabled = true }: EnterToStartOverlayProps) {
+  const startedRef = useRef(false);
+
   useEffect(() => {
-    if (!show || !enterEnabled) return;
+    if (!show) {
+      startedRef.current = false;
+      return;
+    }
+    if (!enterEnabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F9') {
-        e.preventDefault();
-        if (e.repeat) return;
-        onStart();
-      }
+      if (e.key !== 'F9') return;
+      e.preventDefault();
+      if (e.repeat || startedRef.current || isExperimentF9Locked()) return;
+      startedRef.current = true;
+      lockExperimentF9();
+      onStart();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);

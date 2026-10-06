@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Dices, Loader2, Download, Upload, Search, Eye, X } from 'lucide-react';
+import { Dices, Loader2, Download, Upload, Search, Eye, X, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   adminSamplingRun,
   adminSamplingOutputsList,
   adminSamplingOutputDetail,
+  adminSamplingOutputDelete,
   adminSamplingImport,
   adminSamplingFetchFileBlob,
   type AdminSamplingOutputDetail,
   type AdminSamplingOutputListItem,
 } from '@/services/admin';
+import { useAdminSecretConfirm } from './AdminSecretConfirmDialog';
 
 const LEVELS = ['易', '较易', '中等', '较难', '难'] as const;
 const PAGE_SIZE = 10;
@@ -34,6 +36,7 @@ function formatTime(ts?: number | null) {
 }
 
 export default function AdminExperimentSampling() {
+  const { requestSecret, dialog: secretDialog } = useAdminSecretConfirm();
   const [seed, setSeed] = useState(20260907);
   const [mode, setMode] = useState<'unused_first' | 'deal'>('unused_first');
   const [nParticipants, setNParticipants] = useState(50);
@@ -176,15 +179,14 @@ export default function AdminExperimentSampling() {
 
   const handleImport = async () => {
     if (detailRunId == null) return;
-    if (
-      !window.confirm(
-        `将产物 ${detailRunId} 导入为 flow-p001… 实验流？\n${
-          replaceExisting ? '已存在的同名流将被替换题目。' : '已存在的流将跳过。'
-        }`,
-      )
-    ) {
-      return;
-    }
+    const secret = await requestSecret({
+      title: '导入为实验流',
+      description: `将产物 ${detailRunId} 导入为 flow-p001… 实验流。\n${
+        replaceExisting ? '已存在的同名流将被替换题目，原题目会被删除。' : '已存在的流将跳过。'
+      }`,
+      confirmLabel: '确认导入',
+    });
+    if (!secret) return;
     setImporting(true);
     try {
       const res = await adminSamplingImport({
@@ -194,15 +196,36 @@ export default function AdminExperimentSampling() {
         rest_break_enabled: restSeconds > 0 && restEvery > 0,
         rest_break_seconds: restSeconds,
         rest_break_every: Math.max(1, restEvery),
+        confirm_secret: secret,
       });
       if (res.errCode !== 0 || !res.data) throw new Error(res.errMsg || '导入失败');
+      const archived = res.data.archived_sessions ?? 0;
       toast.success(
-        `导入成功：新建 ${res.data.created_flows} 流，更新 ${res.data.updated_flows} 流，题目 ${res.data.created_questions} 道`,
+        `导入成功：新建 ${res.data.created_flows} 流，更新 ${res.data.updated_flows} 流，题目 ${res.data.created_questions} 道${
+          archived ? `，已将 ${archived} 条历史作答归档` : ''
+        }`,
       );
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '导入失败');
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handleDeleteOutput = async (runId: string) => {
+    const secret = await requestSecret({
+      title: '删除抽样产物',
+      description: `确定删除抽样产物「${runId}」？该操作会永久删除磁盘上的抽样结果，且不可恢复。`,
+    });
+    if (!secret) return;
+    try {
+      const res = await adminSamplingOutputDelete(runId, secret);
+      if (res.errCode !== 0) throw new Error(res.errMsg);
+      toast.success('已删除抽样产物');
+      if (detailRunId === runId) closeDetail();
+      await loadOutputs();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '删除失败');
     }
   };
 
@@ -374,7 +397,7 @@ export default function AdminExperimentSampling() {
                     <td className="py-3 px-4">{item.coverage?.unique_items ?? '—'}</td>
                     <td className="py-3 px-4">{pct(item.coverage?.coverage_vs_eligible)}</td>
                     <td className="py-3 px-4 text-slate-500">{formatTime(item.created_at)}</td>
-                    <td className="py-3 px-4 text-right">
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => void openDetail(String(item.run_id || item.seed))}
@@ -382,6 +405,14 @@ export default function AdminExperimentSampling() {
                         title="查看详情"
                       >
                         <Eye size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteOutput(String(item.run_id || item.seed))}
+                        className="p-1.5 rounded-lg hover:bg-red-50 text-red-600"
+                        title="删除产物"
+                      >
+                        <Trash2 size={16} />
                       </button>
                     </td>
                   </tr>
@@ -611,15 +642,28 @@ export default function AdminExperimentSampling() {
                         导入后启用流
                       </label>
                     </div>
-                    <button
-                      type="button"
-                      disabled={importing}
-                      onClick={() => void handleImport()}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 text-white hover:bg-emerald-600 disabled:opacity-60"
-                    >
-                      {importing ? <Loader2 className="animate-spin" size={16} /> : <Upload size={16} />}
-                      {importing ? '导入中…' : '导入为实验流'}
-                    </button>
+                    <div className="flex flex-wrap gap-3">
+                      <button
+                        type="button"
+                        disabled={importing}
+                        onClick={() => void handleImport()}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 text-white hover:bg-emerald-600 disabled:opacity-60"
+                      >
+                        {importing ? <Loader2 className="animate-spin" size={16} /> : <Upload size={16} />}
+                        {importing ? '导入中…' : '导入为实验流'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={importing || !detailRunId}
+                        onClick={() => {
+                          if (detailRunId) void handleDeleteOutput(detailRunId);
+                        }}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-60"
+                      >
+                        <Trash2 size={16} />
+                        删除该产物
+                      </button>
+                    </div>
                   </div>
                 </>
               ) : (
@@ -629,6 +673,7 @@ export default function AdminExperimentSampling() {
           </div>
         </div>
       )}
+      {secretDialog}
     </div>
   );
 }

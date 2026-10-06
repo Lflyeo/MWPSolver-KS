@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from models.experiment_flow import ExperimentFlow
 from models.experiment_question import ExperimentQuestion
+from models.experiment_session import ExperimentSession
 
 
 @dataclass
@@ -132,6 +136,7 @@ class ImportResult:
     updated_flows: int
     created_questions: int
     flow_ids: list[str]
+    archived_sessions: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -140,9 +145,79 @@ class ImportResult:
             "created_flows": self.created_flows,
             "updated_flows": self.updated_flows,
             "created_questions": self.created_questions,
+            "archived_sessions": self.archived_sessions,
             "n_flows": len(self.flow_ids),
             "flow_ids": self.flow_ids,
         }
+
+
+def _seed_hint_from_flow(flow: ExperimentFlow) -> str:
+    text = f"{flow.name or ''} {flow.description or ''}"
+    m = re.search(r"seed=(\d+)", text, re.I)
+    if m:
+        return m.group(1)
+    if flow.updated_at:
+        return flow.updated_at.strftime("%Y%m%d%H%M%S")
+    return datetime.now().strftime("%Y%m%d%H%M%S")
+
+
+def allocate_session_archive_flow_id(db: Session, live_id: str, seed_hint: str) -> str:
+    """为被替换的实验流分配历史会话 ID，避免与当前 live id 混在一起。"""
+    base = f"{live_id}__{seed_hint}"[:64]
+    candidate = base
+    n = 2
+    while True:
+        taken = (
+            db.query(ExperimentFlow.id).filter(ExperimentFlow.id == candidate).first()
+            or db.query(ExperimentSession.flow_id).filter(ExperimentSession.flow_id == candidate).first()
+        )
+        if not taken:
+            return candidate
+        suffix = f"-{n}"
+        candidate = f"{base[: max(1, 64 - len(suffix))]}{suffix}"
+        n += 1
+
+
+def reassign_flow_sessions(db: Session, from_flow_id: str, to_flow_id: str) -> int:
+    return (
+        db.query(ExperimentSession)
+        .filter(ExperimentSession.flow_id == from_flow_id)
+        .update({ExperimentSession.flow_id: to_flow_id}, synchronize_session=False)
+    )
+
+
+def archive_sessions_predating_current_questions(db: Session, flow_id: str) -> int:
+    """把早于当前题目创建时间的作答拆到历史 flow_id，用于抽样替换后已混在一起的数据。"""
+    min_q = (
+        db.query(func.min(ExperimentQuestion.created_at))
+        .filter(ExperimentQuestion.flow_id == flow_id)
+        .scalar()
+    )
+    if not min_q:
+        return 0
+    stale_count = (
+        db.query(func.count(ExperimentSession.id))
+        .filter(ExperimentSession.flow_id == flow_id, ExperimentSession.created_at < min_q)
+        .scalar()
+        or 0
+    )
+    if stale_count <= 0:
+        return 0
+    hint = min_q.strftime("%Y%m%d%H%M%S")
+    archive_id = allocate_session_archive_flow_id(db, flow_id, hint)
+    return (
+        db.query(ExperimentSession)
+        .filter(ExperimentSession.flow_id == flow_id, ExperimentSession.created_at < min_q)
+        .update({ExperimentSession.flow_id: archive_id}, synchronize_session=False)
+    )
+
+
+def archive_stale_sessions_for_all_flows(db: Session) -> int:
+    total = 0
+    flow_ids = [row.id for row in db.query(ExperimentFlow.id).all()]
+    for fid in flow_ids:
+        total += archive_sessions_predating_current_questions(db, fid)
+    return total
 
 
 def import_assignments_to_db(
@@ -171,6 +246,7 @@ def import_assignments_to_db(
     created_flows = 0
     updated_flows = 0
     created_questions = 0
+    archived_sessions = 0
     flow_ids: list[str] = []
 
     try:
@@ -186,6 +262,9 @@ def import_assignments_to_db(
             if existing:
                 if not replace_existing:
                     continue
+                if db.query(ExperimentSession.id).filter(ExperimentSession.flow_id == flow_id).first():
+                    archive_id = allocate_session_archive_flow_id(db, flow_id, _seed_hint_from_flow(existing))
+                    archived_sessions += reassign_flow_sessions(db, flow_id, archive_id)
                 existing.name = name
                 existing.description = desc
                 existing.enabled = enabled
@@ -238,4 +317,5 @@ def import_assignments_to_db(
         updated_flows=updated_flows,
         created_questions=created_questions,
         flow_ids=flow_ids,
+        archived_sessions=archived_sessions,
     )

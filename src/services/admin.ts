@@ -260,6 +260,7 @@ export interface AdminExperimentFlowItem {
   rest_break_enabled: boolean;
   rest_break_seconds: number;
   rest_break_every?: number;
+  question_time_limit_seconds?: number;
   question_count: number;
   session_count?: number;
   archived?: boolean;
@@ -315,6 +316,7 @@ export function adminExperimentFlowCreate(body: {
   rest_break_enabled?: boolean;
   rest_break_seconds?: number;
   rest_break_every?: number;
+  question_time_limit_seconds?: number;
 }) {
   return adminRequest<AdminExperimentFlowItem>('/admin/experiment-flows', {
     method: 'POST',
@@ -332,6 +334,7 @@ export function adminExperimentFlowUpdate(
     rest_break_enabled?: boolean;
     rest_break_seconds?: number;
     rest_break_every?: number;
+    question_time_limit_seconds?: number;
   },
 ) {
   return adminRequest<AdminExperimentFlowItem>(`/admin/experiment-flows/${id}`, {
@@ -340,8 +343,11 @@ export function adminExperimentFlowUpdate(
   });
 }
 
-export function adminExperimentFlowDelete(id: string) {
-  return adminRequest<Record<string, never>>(`/admin/experiment-flows/${id}`, { method: 'DELETE' });
+export function adminExperimentFlowDelete(id: string, confirmSecret: string) {
+  return adminRequest<Record<string, never>>(`/admin/experiment-flows/${id}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ confirm_secret: confirmSecret }),
+  });
 }
 
 export function adminExperimentFlowQuestionsList(flowId: string) {
@@ -369,9 +375,10 @@ export function adminExperimentFlowQuestionUpdate(
   });
 }
 
-export function adminExperimentFlowQuestionDelete(flowId: string, questionId: string) {
+export function adminExperimentFlowQuestionDelete(flowId: string, questionId: string, confirmSecret: string) {
   return adminRequest<Record<string, never>>(`/admin/experiment-flows/${flowId}/questions/${questionId}`, {
     method: 'DELETE',
+    body: JSON.stringify({ confirm_secret: confirmSecret }),
   });
 }
 
@@ -414,8 +421,48 @@ export function adminExperimentSessionDetail(id: string) {
   return adminRequest<AdminExperimentSessionDetailItem | null>(`/admin/experiment-sessions/${id}`);
 }
 
-export function adminExperimentSessionDelete(id: string) {
-  return adminRequest<Record<string, never>>(`/admin/experiment-sessions/${id}`, { method: 'DELETE' });
+function snapshotZipFilename(disposition: string | null, flowId: string) {
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      // 继续使用默认文件名
+    }
+  }
+  const safeFlow = flowId.replace(/[^\w-]+/g, '_') || 'flow';
+  return `${safeFlow}-snapshots.zip`;
+}
+
+export async function adminDownloadFlowSnapshots(flowId: string) {
+  const token = getAdminToken();
+  if (!token) throw new Error('请先登录管理员');
+  const url = `${BASE_URL}${API_PREFIX}/admin/experiment-sessions/snapshots.zip?flow_id=${encodeURIComponent(flowId)}`;
+  const res = await fetch(url, { headers: { 'X-Admin-Token': token } });
+  if (!res.ok) {
+    let message = '该实验流暂无快照';
+    try {
+      const json = (await res.json()) as { errMsg?: string; detail?: string };
+      message = json.errMsg || json.detail || message;
+    } catch {
+      // 非 JSON 错误时使用默认提示
+    }
+    throw new Error(message);
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = snapshotZipFilename(res.headers.get('Content-Disposition'), flowId);
+  a.click();
+  URL.revokeObjectURL(objectUrl);
+}
+
+export function adminExperimentSessionDelete(id: string, confirmSecret: string) {
+  return adminRequest<Record<string, never>>(`/admin/experiment-sessions/${id}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ confirm_secret: confirmSecret }),
+  });
 }
 
 /** 分层覆盖抽样 */
@@ -512,6 +559,7 @@ export interface AdminSamplingImportResult {
   created_flows: number;
   updated_flows: number;
   created_questions: number;
+  archived_sessions?: number;
   n_flows: number;
   flow_ids: string[];
 }
@@ -541,6 +589,13 @@ export function adminSamplingOutputDetail(runId: string) {
   return adminRequest<AdminSamplingOutputDetail>(`/admin/experiment-sampling/outputs/${encodeURIComponent(runId)}`);
 }
 
+export function adminSamplingOutputDelete(runId: string, confirmSecret: string) {
+  return adminRequest<{ run_id: string }>(`/admin/experiment-sampling/outputs/${encodeURIComponent(runId)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ confirm_secret: confirmSecret }),
+  });
+}
+
 export function adminSamplingImport(body: {
   run_id: string;
   seed?: number;
@@ -550,6 +605,7 @@ export function adminSamplingImport(body: {
   rest_break_seconds?: number;
   rest_break_every?: number;
   participant_ids?: string[] | null;
+  confirm_secret: string;
 }) {
   return adminRequest<AdminSamplingImportResult>('/admin/experiment-sampling/import', {
     method: 'POST',

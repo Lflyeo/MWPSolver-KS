@@ -14,11 +14,13 @@ class ExperimentFlow(Base):
     rest_break_enabled = Column(Boolean, default=True, comment="题间是否休息")
     rest_break_seconds = Column(Integer, default=5, comment="题间休息秒数")
     rest_break_every = Column(Integer, default=1, comment="每完成多少题休息一次")
+    question_time_limit_seconds = Column(Integer, default=180, comment="单题作答时限秒数，0 关闭")
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     def to_dict(self, question_count: int = 0):
         rest_every = int(self.rest_break_every or 1)
+        limit = int(getattr(self, "question_time_limit_seconds", 180) or 0)
         return {
             "id": self.id,
             "name": self.name,
@@ -28,6 +30,7 @@ class ExperimentFlow(Base):
             "rest_break_enabled": bool(self.rest_break_enabled),
             "rest_break_seconds": int(self.rest_break_seconds or 5),
             "rest_break_every": rest_every if rest_every > 0 else 1,
+            "question_time_limit_seconds": limit if limit > 0 else 0,
             "question_count": question_count,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
