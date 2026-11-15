@@ -6,7 +6,7 @@ This is the offcial repo for the paper "[MWPSolver-KS: An LLM-Driven Math Word P
   <img src="figue/Label distribution for CM13K_KP&SS.png" title="Label distribution for CM13K_KP&SS">
 </div>
 
-### CM17K_KP & CM5K_SS
+### CM17K_KP & CM3K_SS
 <div align="center" style="padding-bottom: 20px">
   <img src="figue/Label distribution for CM17K_KP and CM5K_SS.png" title="Label distribution for CM17K_KP and CM5K_SS">
 </div>
